@@ -28,7 +28,7 @@ namespace Velora.Api.Controllers
 
         //test api
         [Authorize]
-        [HttpGet("test-auth")]
+        [HttpGet("me")]
         public IActionResult TestAuth()
         {
             var user_id = User.FindFirstValue(ClaimTypes.NameIdentifier);
