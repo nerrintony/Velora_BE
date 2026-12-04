@@ -1,0 +1,34 @@
+﻿services:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD}
+    ports: ["1433:1433"]
+    volumes: [sqldata:/var/opt/mssql]
+
+  migrator:
+    build:
+      context: .
+      dockerfile: Velora.Migrator/Dockerfile
+    environment:
+      ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True"
+    depends_on: [sql]
+    restart: on-failure   # SQL Server takes a while to start
+
+  api:
+    build:
+      context: .
+      dockerfile: Velora.Api/Dockerfile
+    ports: ["8080:8080"]
+    environment:
+      ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True"
+      Jwt__Key: ${JWT_KEY}
+      Jwt__Issuer: "Velora"
+      Jwt__Audience: "Velora"
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+
+volumes:
+  sqldata:
