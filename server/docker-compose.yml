@@ -3,7 +3,7 @@
     image: mcr.microsoft.com/mssql/server:2022-latest
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: "Change_This_Pass123"
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD}
     ports: ["1433:1433"]
     volumes: [sqldata:/var/opt/mssql]
 
@@ -12,7 +12,7 @@
       context: .
       dockerfile: Velora.Migrator/Dockerfile
     environment:
-      ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=Change_This_Pass123;TrustServerCertificate=True"
+      ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True"
     depends_on: [sql]
     restart: on-failure   # SQL Server takes a while to start
 
@@ -22,8 +22,8 @@
       dockerfile: Velora.Api/Dockerfile
     ports: ["8080:8080"]
     environment:
-      ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=Change_This_Pass123;TrustServerCertificate=True"
-      Jwt__Key: "a-long-random-key-at-least-32-chars"
+      ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True"
+      Jwt__Key: ${JWT_KEY}
       Jwt__Issuer: "Velora"
       Jwt__Audience: "Velora"
     depends_on:
