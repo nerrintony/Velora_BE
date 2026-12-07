@@ -21,6 +21,7 @@
       context: .
       dockerfile: Velora.Api/Dockerfile
     ports: ["8080:8080"]
+    volumes: [velora_images:/app/wwwroot/images]
     environment:
       ConnectionStrings__DefaultConnection: "Server=sql;Database=Velora;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True"
       Jwt__Key: ${JWT_KEY}
@@ -32,3 +33,4 @@
 
 volumes:
   sqldata:
+  velora_images:

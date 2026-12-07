@@ -1,0 +1,261 @@
+﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Velora.Api.Extensions;
+using Velora.Database;
+using Velora.Database.Entities;
+
+namespace Velora.Api.Controllers
+{
+    [ApiController]
+    [Route("api/[controller]")]
+    public class ProductController : Controller
+    {
+        private readonly VeloraDbContext _db;
+
+        public ProductController(VeloraDbContext db)
+        {
+            _db = db;
+        }
+
+        [HttpGet("categories")]
+        public async Task<IActionResult> GetCategories()
+        {
+            var categories = await _db.Categorys
+                .Where(c => c.IsActive)
+                .Select(c => new
+                {
+                    c.Id,
+                    c.Name,
+                    c.Description
+                })
+                .ToListAsync();
+
+            return Ok(categories);
+        }
+
+        [HttpGet()]
+        public async Task<IActionResult> GetProducts(
+            [FromQuery] int? categoryId,
+            [FromQuery] decimal? maxPrice,
+            [FromQuery] string? search)
+        {
+            int? user_id = User.GetUserId();
+            var now = DateTime.UtcNow;
+
+            var query = _db.Products
+                .Include(p => p.Category)
+                .Where(p => p.IsActive && (p.ExpireDttm == null || p.ExpireDttm > now));
+
+            if (categoryId.HasValue)
+                query = query.Where(q => q.CategoryId == categoryId.Value);
+
+            if (maxPrice.HasValue)
+                query = query.Where(q => q.Price <= maxPrice.Value);
+
+            if (string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                query = query.Where(p =>
+                p.Title.Contains(term) ||
+                p.Brand.Contains(term) ||
+                (p.Description != null && p.Description.Contains(term)));
+            }
+
+            var products = await query
+                .OrderByDescending(p => p.AverageRating)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.Title,
+                    p.Brand,
+                    p.Description,
+                    p.Price,
+                    p.StockQuantity,
+                    p.AverageRating,
+                    p.ReviewCount,
+                    p.ImageUrl,
+                    Category = p.Category.Name
+                })
+                .ToListAsync();
+
+            return Ok(products);
+        }
+
+        [HttpGet("{id:int}")]
+        public async Task<IActionResult> GetProductById(int id)
+        {
+            var product = await _db.Products
+                .Include(p => p.Category)
+                .Include(p => p.Reviews)
+                .Where(p => p.Id == id && p.IsActive)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.Title,
+                    p.Brand,
+                    p.Description,
+                    p.Price,
+                    p.StockQuantity,
+                    p.AverageRating,
+                    p.ReviewCount,
+                    p.ImageUrl,
+                    Category = p.Category.Name,
+                    Reviews = p.Reviews
+                    .Select(r => new
+                    {
+                        r.Id,
+                        r.Rating,
+                        r.Comment,
+                        r.CreatedDttm
+                    })
+                })
+                .FirstOrDefaultAsync();
+
+            return product == null ? NotFound() : Ok(product);
+        }
+
+        // POST: api/product/seed
+        [HttpPost("seed")]
+        public async Task<IActionResult> SeedSampleCatalog()
+        {
+            var existingCategoryNames = await _db.Categorys
+                .Select(c => c.Name)
+                .ToHashSetAsync();
+
+            var catalog = new List<Category>
+            {
+                new()
+                {
+                    Name = "Footwear",
+                    Description = "Running, trail, and trekking shoes",
+                    Products = new List<Product>
+                    {
+                        new() { Title = "AlpineGrip Waterproof Trekking Boots", Brand = "Quechua", Description = "Mid-ankle waterproof hiking shoes with snow traction sole", Price = 3499, StockQuantity = 15, AverageRating = 4.7, ReviewCount = 42 },
+                        new() { Title = "CloudStride Road Running Shoes", Brand = "Asics", Description = "Lightweight breathable daily running sneakers with gel cushioning", Price = 2799, StockQuantity = 25, AverageRating = 4.5, ReviewCount = 31 },
+                        new() { Title = "UrbanWalk Slip-On Sneakers", Brand = "Skechers", Description = "Memory foam casual walking shoes for everyday comfort", Price = 4299, StockQuantity = 10, AverageRating = 4.3, ReviewCount = 19 },
+                        new() { Title = "TerraTrail Outdoor Sandals", Brand = "Woodland", Description = "Rugged multi-terrain sandals with quick-dry straps and rubber grip", Price = 2199, StockQuantity = 18, AverageRating = 4.2, ReviewCount = 14 }
+                    }
+                },
+                new()
+                {
+                    Name = "Outerwear",
+                    Description = "Jackets, fleeces, and rain gear",
+                    Products = new List<Product>
+                    {
+                        new() { Title = "SubZero Insulated Down Jacket", Brand = "Columbia", Description = "Thermal winter parka rated for -10C mountain weather", Price = 5999, StockQuantity = 8, AverageRating = 4.8, ReviewCount = 54 },
+                        new() { Title = "StormShield Packable Rain Jacket", Brand = "Decathlon", Description = "Lightweight windproof and waterproof shell jacket", Price = 1899, StockQuantity = 30, AverageRating = 4.4, ReviewCount = 27 },
+                        new() { Title = "ArcticFleece Half-Zip Pullover", Brand = "Forclaz", Description = "Warm breathable microfleece mid-layer for cold mornings and treks", Price = 1299, StockQuantity = 22, AverageRating = 4.6, ReviewCount = 36 },
+                        new() { Title = "AeroWind Running Windcheater", Brand = "Nike", Description = "Ultra-lightweight water-repellent training jacket with reflective trim", Price = 3799, StockQuantity = 14, AverageRating = 4.5, ReviewCount = 21 }
+                    }
+                },
+                new()
+                {
+                    Name = "Electronics",
+                    Description = "Audio, wearables, and accessories",
+                    Products = new List<Product>
+                    {
+                        new() { Title = "BassPulse Wireless ANC Headphones", Brand = "Sony", Description = "Over-ear Bluetooth noise-canceling headphones with 35h battery", Price = 6499, StockQuantity = 12, AverageRating = 4.6, ReviewCount = 63 },
+                        new() { Title = "FitTrack GPS Multisport Watch", Brand = "Garmin", Description = "Heart rate, altitude, and GPS tracking smartwatch for outdoor sports", Price = 8999, StockQuantity = 7, AverageRating = 4.8, ReviewCount = 38 },
+                        new() { Title = "BoomBox Mini Waterproof Speaker", Brand = "JBL", Description = "Compact IP67 waterproof portable Bluetooth speaker with 12h playtime", Price = 3299, StockQuantity = 20, AverageRating = 4.5, ReviewCount = 49 },
+                        new() { Title = "VoltCore 20000mAh Fast Power Bank", Brand = "Anker", Description = "22.5W USB-C PD portable charger for phones and tablets", Price = 2499, StockQuantity = 28, AverageRating = 4.7, ReviewCount = 74 }
+                    }
+                },
+                new()
+                {
+                    Name = "Backpacks & Travel",
+                    Description = "Trekking rucksacks, laptop bags, and travel gear",
+                    Products = new List<Product>
+                    {
+                        new() { Title = "SummitPro 50L Trekking Rucksack", Brand = "Forclaz", Description = "Ergonomic multi-day hiking backpack with rain cover and aluminum frame", Price = 4499, StockQuantity = 11, AverageRating = 4.7, ReviewCount = 33 },
+                        new() { Title = "VaultTech Waterproof Laptop Backpack", Brand = "Samsonite", Description = "Anti-theft 15.6-inch padded laptop bag with USB charging port", Price = 3199, StockQuantity = 19, AverageRating = 4.6, ReviewCount = 45 },
+                        new() { Title = "GlideAir Hard-Shell Cabin Trolley", Brand = "American Tourister", Description = "Lightweight 55cm polycarbonate carry-on suitcase with 360 spinner wheels", Price = 4999, StockQuantity = 9, AverageRating = 4.4, ReviewCount = 28 },
+                        new() { Title = "MetroLite Crossbody Sling Bag", Brand = "Wildcraft", Description = "Compact water-resistant everyday organizer pouch for essentials", Price = 899, StockQuantity = 35, AverageRating = 4.2, ReviewCount = 17 }
+                    }
+                },
+                new()
+                {
+                    Name = "Fitness & Sports",
+                    Description = "Workout equipment, yoga gear, and hydration",
+                    Products = new List<Product>
+                    {
+                        new() { Title = "ZenGrip 6mm Non-Slip Yoga Mat", Brand = "Boldfit", Description = "High-density TPE exercise mat with alignment lines and carry strap", Price = 799, StockQuantity = 40, AverageRating = 4.4, ReviewCount = 52 },
+                        new() { Title = "IronFlex Adjustable Dumbbell Pair", Brand = "Kore", Description = "20kg home gym dumbbell set with anti-slip steel rods", Price = 2699, StockQuantity = 14, AverageRating = 4.3, ReviewCount = 29 },
+                        new() { Title = "HydroChill 1L Insulated Steel Flask", Brand = "Milton", Description = "Double-wall vacuum stainless steel bottle keeping drinks cold for 24h", Price = 699, StockQuantity = 50, AverageRating = 4.6, ReviewCount = 81 },
+                        new() { Title = "PowerLoop Resistance Bands Kit", Brand = "Strauss", Description = "Set of 5 heavy-duty latex workout bands with door anchor and handles", Price = 999, StockQuantity = 32, AverageRating = 4.5, ReviewCount = 24 }
+                    }
+                },
+                new()
+                {
+                    Name = "Home Office",
+                    Description = "Ergonomic chairs, desk accessories, and peripherals",
+                    Products = new List<Product>
+                    {
+                        new() { Title = "ErgoMesh High-Back Office Chair", Brand = "Green Soul", Description = "Breathable mesh ergonomic chair with adjustable lumbar support and headrest", Price = 11499, StockQuantity = 6, AverageRating = 4.7, ReviewCount = 47 },
+                        new() { Title = "KeyCraft Wireless Mechanical Keyboard", Brand = "Keychron", Description = "Compact 75% backlit mechanical keyboard with multi-device Bluetooth", Price = 6999, StockQuantity = 10, AverageRating = 4.8, ReviewCount = 39 },
+                        new() { Title = "AluRise Adjustable Laptop Stand", Brand = "Portronics", Description = "Foldable ventilated aluminum desk riser for 11 to 17-inch laptops", Price = 1199, StockQuantity = 27, AverageRating = 4.5, ReviewCount = 61 },
+                        new() { Title = "LumiDesk Eye-Care LED Task Lamp", Brand = "Philips", Description = "Dimmable touch-control desk lamp with 3 color temperature modes", Price = 1599, StockQuantity = 21, AverageRating = 4.4, ReviewCount = 34 }
+                    }
+                }
+            };
+
+            var newCategories = catalog
+                .Where(c => !existingCategoryNames.Contains(c.Name))
+                .ToList();
+
+            if (newCategories.Count == 0)
+            {
+                return Ok(new { message = "All sample categories are already seeded." });
+            }
+
+            _db.Categorys.AddRange(newCategories);
+            await _db.SaveChangesAsync();
+
+            var addedProductsCount = newCategories.Sum(c => c.Products.Count);
+            return Ok(new
+            {
+                message = $"Added {newCategories.Count} new categories and {addedProductsCount} products."
+            });
+        }
+
+        [HttpPost("{id:int}/image")]
+        public async Task<IActionResult> UploadProductImage(int id, IFormFile file)
+        {
+            var product = await _db.Products.FindAsync(id);
+
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            if (file == null || file.Length == 0)
+                return BadRequest(new { message = "No image file provided" });
+
+            var allowed_entension = new[] { ".jpeg", "jpg", "png", ".webp" };
+            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+
+            if (!allowed_entension.Contains(extension))
+                return BadRequest(new { message = "Only jpg, jpeg, png, and webp files are supported" });
+
+            var upload_folder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "images", "products");
+
+            Directory.CreateDirectory(upload_folder);
+
+            if (!string.IsNullOrWhiteSpace(product.ImageUrl) && product.ImageUrl.StartsWith("/images/products"))
+            {
+                var old_path = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", product.ImageUrl.TrimStart('/'));
+
+                if (System.IO.File.Exists(old_path))
+                    System.IO.File.Delete(old_path);
+            }
+
+            var file_name = $"{Guid.NewGuid()}{extension}";
+            var file_path = Path.Combine(upload_folder, file_name);
+
+            await using (var stream = new FileStream(file_path, FileMode.Create))
+                await file.CopyToAsync(stream);
+
+            product.ImageUrl = $"/images/product/{file_name}";
+            await _db.SaveChangesAsync();
+
+            return Ok(new { product.Id, product.ImageUrl });
+        }
+    }
+}
