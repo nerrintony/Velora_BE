@@ -52,7 +52,7 @@ namespace Velora.Api.Controllers
             if (maxPrice.HasValue)
                 query = query.Where(q => q.Price <= maxPrice.Value);
 
-            if (string.IsNullOrWhiteSpace(search))
+            if (!string.IsNullOrWhiteSpace(search))
             {
                 var term = search.Trim();
                 query = query.Where(p =>
