@@ -1,14 +1,57 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
 using Microsoft.IdentityModel.Tokens;
+using OpenAI;
+using System.ClientModel;
 using System.Text;
+using Velora.Api.Services;
 using Velora.Database;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
+var cfAccountId = builder.Configuration["AiSettings:CloudflareAccountId"]
+    ?? throw new InvalidOperationException("CloudflareAccountId is missing.");
+var cfApiToken = builder.Configuration["AiSettings:CloudflareApiToken"]
+    ?? throw new InvalidOperationException("CloudflareApiToken is missing.");
+var cfChatModel = builder.Configuration["AiSettings:CloudflareChatModel"]
+    ?? "@cf/meta/llama-3.1-8b-instruct";
 
-builder.Services.AddControllers();
+var openAiClient = new OpenAIClient(
+    new ApiKeyCredential(cfApiToken),
+    new OpenAIClientOptions
+    {
+        Endpoint = new Uri($"https://api.cloudflare.com/client/v4/accounts/{cfAccountId}/ai/v1")
+    }
+);
+
+const string corsPolicyName = "VeloraFrontend";
+
+var allowedOrigins = builder.Configuration
+    .GetSection("Cors:AllowedOrigins")
+    .Get<string[]>() ?? ["http://localhost:4200"];
+
+builder.Services.AddCors(option =>
+{
+    option.AddPolicy(corsPolicyName, policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+        .AllowAnyHeader()
+        .AllowAnyMethod();
+    });
+});
+
+builder.Services.AddSingleton<IChatClient>(
+    openAiClient.GetChatClient(cfChatModel).AsIChatClient()
+);
+
+builder.Services.AddScoped<ProductSearchServices>();
+
+// Add services to the container.
+builder.Services.AddControllers().AddJsonOptions(options =>
+{
+    options.JsonSerializerOptions.WriteIndented = true;
+});
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
@@ -42,11 +85,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
-
+app.UseStaticFiles();
+app.UseCors(corsPolicyName);
 app.UseAuthentication();
-
 app.UseAuthorization();
-
 app.MapControllers();
-
 app.Run();
