@@ -11,5 +11,8 @@ namespace Velora.Database
         public DbSet<Category> Categorys => Set<Category>();
         public DbSet<Product> Products => Set<Product>();
         public DbSet<ProductReview> ProductReviews => Set<ProductReview>();
+        public DbSet<CartItem> CartItems => Set<CartItem>();
+        public DbSet<Order> Orders => Set<Order>();
+        public DbSet<OrderItem> OrderItems => Set<OrderItem>();
     }
 }
