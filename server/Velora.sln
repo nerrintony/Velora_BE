@@ -1,11 +1,13 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.0.31903.59
+# Visual Studio Version 18
+VisualStudioVersion = 18.13.12514.329 stable
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Velora.Api", "Velora.Api\Velora.Api.csproj", "{8FCDC9D7-CEE3-43F7-A31B-824192B364BC}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Velora.Database", "Velora.Database\Velora.Database.csproj", "{9961215E-7960-48D3-82B7-A66B8A12349F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Velora.Migrator", "Velora.Migrator\Velora.Migrator.csproj", "{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -41,8 +43,23 @@ Global
 		{9961215E-7960-48D3-82B7-A66B8A12349F}.Release|x64.Build.0 = Release|Any CPU
 		{9961215E-7960-48D3-82B7-A66B8A12349F}.Release|x86.ActiveCfg = Release|Any CPU
 		{9961215E-7960-48D3-82B7-A66B8A12349F}.Release|x86.Build.0 = Release|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Debug|x64.Build.0 = Debug|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Debug|x86.Build.0 = Debug|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Release|x64.ActiveCfg = Release|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Release|x64.Build.0 = Release|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Release|x86.ActiveCfg = Release|Any CPU
+		{B8EBF8B6-A1DB-D555-F5B6-1E63F0FCA945}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {0E4C6990-2FC5-4FDE-9243-EC374EEFB11B}
 	EndGlobalSection
 EndGlobal
