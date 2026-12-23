@@ -105,7 +105,9 @@ namespace Velora.Api.Controllers
             if (!user_id.HasValue)
                 return Unauthorized();
 
-            var cart_item = await _db.CartItems.FirstOrDefaultAsync(c => c.UserId == user_id.Value && c.ProductId == productid);
+            var cart_item = await _db.CartItems
+                .Include(c => c.Product)
+                .FirstOrDefaultAsync(c => c.UserId == user_id.Value && c.ProductId == productid);
 
             if (cart_item == null)
                 return NotFound("Cart item not found.");
