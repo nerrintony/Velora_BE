@@ -13,11 +13,18 @@ namespace Velora.Api.Controllers
     public class ProductController : Controller
     {
         private readonly VeloraDbContext _db;
+        private readonly IWebHostEnvironment _env;
 
-        public ProductController(VeloraDbContext db)
+        public ProductController(VeloraDbContext db, IWebHostEnvironment env)
         {
             _db = db;
+            _env = env;
         }
+
+        private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".jpeg", ".jpg", ".png", ".webp"
+        };
 
         [HttpGet("categories")]
         public async Task<IActionResult> GetCategories()
@@ -219,45 +226,57 @@ namespace Velora.Api.Controllers
             });
         }
 
+        [Authorize]
         [HttpPost("{id:int}/image")]
+        [RequestSizeLimit(5 * 1024 * 1024)] // Limit to 5 MB
         public async Task<IActionResult> UploadProductImage(int id, IFormFile file)
         {
-            var product = await _db.Products.FindAsync(id);
+            if (file == null || file.Length == 0)
+                return BadRequest(new { message = "No image file provided." });
 
+            if (file.Length > 5 * 1024 * 1024)
+                return BadRequest(new { message = "Image size cannot exceed 5 MB." });
+
+            var extension = Path.GetExtension(file.FileName);
+            if (string.IsNullOrEmpty(extension) || !AllowedImageExtensions.Contains(extension))
+                return BadRequest(new { message = "Invalid image format. Only .jpeg, .jpg, .png, and .webp are allowed." });
+
+            var product = await _db.Products.FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
             if (product == null)
                 return NotFound(new { message = "Product not found." });
 
-            if (file == null || file.Length == 0)
-                return BadRequest(new { message = "No image file provided" });
+            var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
+                ? Path.Combine(_env.ContentRootPath, "wwwroot")
+                : _env.WebRootPath;
 
-            var allowed_entension = new[] { ".jpeg", "jpg", "png", ".webp" };
-            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+            var uploadDir = Path.Combine(webRoot, "images", "products");
+            Directory.CreateDirectory(uploadDir);
 
-            if (!allowed_entension.Contains(extension))
-                return BadRequest(new { message = "Only jpg, jpeg, png, and webp files are supported" });
+            var fileName = $"{Guid.NewGuid():N}{extension.ToLowerInvariant()}";
+            var fullPath = Path.Combine(uploadDir, fileName);
 
-            var upload_folder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "images", "products");
-
-            Directory.CreateDirectory(upload_folder);
-
-            if (!string.IsNullOrWhiteSpace(product.ImageUrl) && product.ImageUrl.StartsWith("/images/products"))
+            await using (var stream = System.IO.File.Create(fullPath))
             {
-                var old_path = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", product.ImageUrl.TrimStart('/'));
-
-                if (System.IO.File.Exists(old_path))
-                    System.IO.File.Delete(old_path);
+                await file.CopyToAsync(stream);
             }
 
-            var file_name = $"{Guid.NewGuid()}{extension}";
-            var file_path = Path.Combine(upload_folder, file_name);
+            if (!string.IsNullOrWhiteSpace(product.ImageUrl) && product.ImageUrl.StartsWith("/images/products", StringComparison.OrdinalIgnoreCase))
+            {
+                var oldPath = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", product.ImageUrl.TrimStart('/'));
 
-            await using (var stream = new FileStream(file_path, FileMode.Create))
-                await file.CopyToAsync(stream);
+                if (System.IO.File.Exists(oldPath))
+                    System.IO.File.Delete(oldPath);
+            }
 
-            product.ImageUrl = $"/images/product/{file_name}";
+            product.ImageUrl = $"/images/product/{fileName}";
             await _db.SaveChangesAsync();
 
-            return Ok(new { product.Id, product.ImageUrl });
+            return Ok(new
+            {
+                message = "Image uploaded successfully.",
+                productId = product.Id,
+                productImage = product.ImageUrl
+            });
         }
 
         #region Product Review 
