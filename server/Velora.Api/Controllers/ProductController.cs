@@ -1,4 +1,6 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Velora.Api.Extensions;
 using Velora.Database;
@@ -257,5 +259,194 @@ namespace Velora.Api.Controllers
 
             return Ok(new { product.Id, product.ImageUrl });
         }
+
+        #region Product Review 
+
+        public record SubmitReviewRequest(
+            [param: Range(1, 5, ErrorMessage = "Rating must be between 1 and 5.")] int Rating,
+            [param: MaxLength(1000)] string Comment
+        );
+
+        //get review
+        [HttpGet("{id:int}/review")]
+        public async Task<IActionResult> GetReview(int id)
+        {
+            var product = await _db.Products
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
+
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            var reviews = await _db.ProductReviews
+                .AsNoTracking()
+                .Include(r => r.User)
+                .Where(r => r.ProductId == id)
+                .OrderByDescending(r => r.CreatedDttm)
+                .Select(r => new
+                {
+                    r.Id,
+                    r.UserId,
+                    r.Rating,
+                    ReviewerName = r.User.Name,
+                    r.Comment,
+                    r.CreatedDttm
+                })
+                .ToListAsync();
+
+            return Ok(new
+            {
+                productId = product.Id,
+                averageRating = product.AverageRating,
+                reviewCount = product.ReviewCount,
+                reviews
+            });
+        }
+
+        //add review
+        [Authorize]
+        [HttpPost("{id:int}/reviews")]
+        public async Task<IActionResult> AddReview(int id, [FromBody] SubmitReviewRequest request)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            var product = await _db.Products
+                .FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            var hasPurchased = await _db.Orders
+                .AnyAsync(o => o.UserId == user_id.Value && o.Items
+                .Any(i => i.ProductId == id));
+            if (!hasPurchased)
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    message = "User must purchase the product before submitting a review."
+                });
+
+            var already_reviewed = await _db.ProductReviews
+                .AnyAsync(r => r.ProductId == id && r.UserId == user_id.Value);
+            if (already_reviewed)
+                return BadRequest(new { message = "User has already submitted a review for this product." });
+
+            var review = new ProductReview
+            {
+                ProductId = id,
+                UserId = user_id.Value,
+                Rating = request.Rating,
+                Comment = request.Comment.Trim(),
+                CreatedDttm = DateTime.UtcNow
+            };
+
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+
+            _db.ProductReviews.Add(review);
+            await _db.SaveChangesAsync();
+
+            await transaction.CommitAsync();
+
+            return StatusCode(StatusCodes.Status201Created, new
+            {
+                message = "Review submitted successfully.",
+                reviewId = review.Id,
+                averageRating = product.AverageRating,
+                reviewCount = product.ReviewCount
+            });
+        }
+
+        //update review
+        [Authorize]
+        [HttpPut("{id:int}/reviews")]
+        public async Task<IActionResult> UpdateReview(int id, [FromBody] SubmitReviewRequest request)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            var product = await _db.Products
+                .FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            var review = await _db.ProductReviews
+                .FirstOrDefaultAsync(r => r.ProductId == id && r.UserId == user_id.Value);
+            if (review == null)
+                return NotFound(new { message = "Review not found for this user and product." });
+
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+
+            review.Rating = request.Rating;
+            review.Comment = request.Comment.Trim();
+            await _db.SaveChangesAsync();
+
+            await RecalculateProductRatingAsync(product);
+            await _db.SaveChangesAsync();
+
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "Review updated successfully.",
+                reviewId = review.Id,
+                averageRating = product.AverageRating,
+                reviewCount = product.ReviewCount
+            });
+        }
+
+        //delete review
+        [Authorize]
+        [HttpDelete("{id:int}/reviews")]
+        public async Task<IActionResult> DeleteReview(int id)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            var product = await _db.Products
+                .FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            var review = await _db.ProductReviews
+                .FirstOrDefaultAsync(r => r.ProductId == id && r.UserId == user_id.Value);
+            if (review == null)
+                return NotFound(new { message = "Review not found for this user and product." });
+
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+
+            _db.ProductReviews.Remove(review);
+            await _db.SaveChangesAsync();
+
+            await RecalculateProductRatingAsync(product);
+            await _db.SaveChangesAsync();
+
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "Review deleted successfully.",
+                averageRating = product.AverageRating,
+                reviewCount = product.ReviewCount
+            });
+        }
+
+        private async Task RecalculateProductRatingAsync(Product product)
+        {
+            var count = await _db.ProductReviews
+                .CountAsync(r => r.ProductId == product.Id);
+
+            var average = count > 0
+                ? await _db.ProductReviews
+                    .Where(r => r.ProductId == product.Id)
+                    .AverageAsync(r => (double)r.Rating)
+                : 0;
+
+            product.ReviewCount = count;
+            product.AverageRating = Math.Round(average, 1);
+        }
+
+        #endregion Product Review
     }
 }
