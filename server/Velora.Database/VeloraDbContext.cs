@@ -22,6 +22,16 @@ namespace Velora.Database
             modelBuilder.Entity<ProductReview>()
                 .HasIndex(r => new { r.ProductId, r.UserId })
                 .IsUnique();
+
+            modelBuilder.Entity<User>()
+                .Property(u => u.Role)
+                .HasDefaultValue(UserRoles.Customer);
+
+            modelBuilder.Entity<Product>()
+                .HasOne(p => p.Seller)
+                .WithMany()
+                .HasForeignKey(p => p.SellerId)
+                .OnDelete(DeleteBehavior.Restrict);
         }
     }
 }

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Velora.Api.Extensions;
+using Velora.Api.Models;
 using Velora.Database;
 using Velora.Database.Entities;
 
@@ -121,6 +122,188 @@ namespace Velora.Api.Controllers
                 .FirstOrDefaultAsync();
 
             return product == null ? NotFound() : Ok(product);
+        }
+
+        // add product
+        [Authorize(Roles = UserRoles.Seller)]
+        [HttpPost]
+        public async Task<IActionResult> AddProduct([FromBody] CreateProductRequest request)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            if (string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.Brand))
+                return BadRequest(new { message = "Title and brand are required." });
+
+            if (request.Price <= 0)
+                return BadRequest(new { message = "Price must be greater than 0." });
+
+            if (request.StockQuantity < 0)
+                return BadRequest(new { message = "Stock quantity cannot be negative." });
+
+            var categoryExists = await _db.Categorys
+                .AnyAsync(c => c.Id == request.CategoryId && c.IsActive);
+
+            if (!categoryExists)
+                return BadRequest(new { message = "Invalid or inactive category." });
+
+            var product = new Product
+            {
+                Title = request.Title.Trim(),
+                Brand = request.Brand.Trim(),
+                Description = request.Description?.Trim() ?? string.Empty,
+                Price = request.Price,
+                StockQuantity = request.StockQuantity,
+                CategoryId = request.CategoryId,
+                ImageUrl = request.ImageUrl?.Trim() ?? string.Empty,
+                SellerId = user_id.Value,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            };
+
+            _db.Products.Add(product);
+            await _db.SaveChangesAsync();
+
+            return StatusCode(StatusCodes.Status201Created, new
+            {
+                message = "Product added successfully.",
+                productId = product.Id
+            });
+        }
+
+        // PUT: api/product/5
+        [Authorize(Roles = UserRoles.Seller)]
+        [HttpPut("{id:int}")]
+        public async Task<IActionResult> UpdateProduct(int id, [FromBody] CreateProductRequest request)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            var product = await _db.Products
+                .FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
+
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            if (product.SellerId != user_id.Value)
+                return Forbid();
+
+            if (string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.Brand))
+                return BadRequest(new { message = "Title and brand are required." });
+
+            if (request.Price <= 0)
+                return BadRequest(new { message = "Price must be greater than 0." });
+
+            if (request.StockQuantity < 0)
+                return BadRequest(new { message = "Stock quantity cannot be negative." });
+
+            var categoryExists = await _db.Categorys
+                .AnyAsync(c => c.Id == request.CategoryId && c.IsActive);
+
+            if (!categoryExists)
+                return BadRequest(new { message = "Invalid or inactive category." });
+
+            product.Title = request.Title.Trim();
+            product.Brand = request.Brand.Trim();
+            product.Description = request.Description?.Trim() ?? string.Empty;
+            product.Price = request.Price;
+            product.StockQuantity = request.StockQuantity;
+            product.CategoryId = request.CategoryId;
+            product.ImageUrl = request.ImageUrl.Trim() ?? string.Empty;
+            product.UpdateAt = DateTime.UtcNow;
+
+            // Preserve existing image URL if omitted or blank
+            if (!string.IsNullOrWhiteSpace(request.ImageUrl))
+                product.ImageUrl = request.ImageUrl.Trim();
+
+            await _db.SaveChangesAsync();
+
+            return Ok(new
+            {
+                message = "Product updated successfully.",
+                productId = product.Id
+            });
+        }
+
+        // DELETE: api/product/5 (hard delete — only for products without order history)
+        [Authorize(Roles = UserRoles.Seller)]
+        [HttpDelete("{id:int}")]
+        public async Task<IActionResult> DeleteProduct(int id)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            var product = await _db.Products
+                .FirstOrDefaultAsync(p => p.Id == id);
+
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            if (product.SellerId != user_id.Value)
+                return Forbid();
+
+            var hasOrders = await _db.OrderItems.AnyAsync(oi => oi.ProductId == id);
+            if (hasOrders)
+            {
+                return Conflict(new
+                {
+                    message = "This product is referenced by existing orders and cannot be deleted. Disable it instead."
+                });
+            }
+
+            product.UpdateAt = DateTime.UtcNow;
+            _db.Products.Remove(product);
+
+            try
+            {
+                await _db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return Conflict(new
+                {
+                    message = "This product cannot be deleted because it is still referenced by other records. Disable it instead."
+                });
+            }
+
+            return Ok(new
+            {
+                message = "Product deleted successfully."
+            });
+        }
+
+        // PATCH: api/product/5/enable-disable
+        [Authorize(Roles = UserRoles.Seller)]
+        [HttpPatch("{id:int}/enable-disable")]
+        public async Task<IActionResult> ToggleProductStatus(int id)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            var product = await _db.Products
+                .FirstOrDefaultAsync(p => p.Id == id);
+
+            if (product == null)
+                return NotFound(new { message = "Product not found." });
+
+            if (product.SellerId != user_id.Value)
+                return Forbid();
+
+            product.UpdateAt = DateTime.UtcNow;
+            product.IsActive = !product.IsActive;
+            await _db.SaveChangesAsync();
+
+            return Ok(new
+            {
+                message = product.IsActive
+                    ? "Product enabled successfully."
+                    : "Product disabled successfully.",
+                isActive = product.IsActive
+            });
         }
 
         // POST: api/product/seed
