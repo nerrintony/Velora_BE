@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using MailKit.Net.Imap;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -15,17 +16,16 @@ namespace Velora.Api.Controllers
     {
         private readonly VeloraDbContext _db;
         private readonly IWebHostEnvironment _env;
+        private const long MaxImageBytes = 5 * 1024 * 1024; // 5 MB
 
-        public ProductController(VeloraDbContext db, IWebHostEnvironment env)
+        private static readonly HashSet<string> AllowedImageExtensions =
+            new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
+
+        public ProductController(VeloraDbContext db, IWebHostEnvironment env /*, keep existing params */)
         {
             _db = db;
             _env = env;
         }
-
-        private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-        {
-            ".jpeg", ".jpg", ".png", ".webp"
-        };
 
         [HttpGet("categories")]
         public async Task<IActionResult> GetCategories()
@@ -306,6 +306,67 @@ namespace Velora.Api.Controllers
             });
         }
 
+        // GET: api/product/my-products?isActive=true&search=bottle&page=1&pageSize=20
+        [Authorize(Roles = UserRoles.Seller)]
+        [HttpGet("my-products")]
+        public async Task<IActionResult> GetMyProducts(
+            [FromQuery] bool? isActive = null,
+            [FromQuery] string? search = null,
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = 20)
+        {
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
+
+            page = Math.Max(page, 1);
+            pageSize = Math.Clamp(pageSize, 1, 50);
+
+            var query = _db.Products
+                .AsNoTracking()
+                .Where(p => p.SellerId == user_id.Value);
+
+            if (isActive.HasValue)
+                query = query.Where(p => p.IsActive == isActive.Value);
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                query = query.Where(p => p.Title.Contains(term) || p.Brand.Contains(term));
+            }
+
+            var totalCount = await query.CountAsync();
+
+            var items = await query
+        .OrderByDescending(p => p.CreatedAt)
+        .ThenByDescending(p => p.Id)
+        .Skip((page - 1) * pageSize)
+        .Take(pageSize)
+        .Select(p => new
+        {
+            p.Id,
+            p.Title,
+            p.Brand,
+            p.Description,
+            p.Price,
+            p.StockQuantity,
+            p.CategoryId,
+            p.ImageUrl,
+            p.IsActive,
+            p.CreatedAt
+        })
+        .ToListAsync();
+
+            return Ok(new
+            {
+                items,
+                page,
+                pageSize,
+                totalCount,
+                totalPages = (int)Math.Ceiling(totalCount / (double)pageSize)
+            });
+        }
+
         // POST: api/product/seed
         [HttpPost("seed")]
         public async Task<IActionResult> SeedSampleCatalog()
@@ -409,57 +470,149 @@ namespace Velora.Api.Controllers
             });
         }
 
-        [Authorize]
+        // POST: api/product/5/image (multipart/form-data, key: "file")
+        [Authorize(Roles = UserRoles.Seller)]
         [HttpPost("{id:int}/image")]
-        [RequestSizeLimit(5 * 1024 * 1024)] // Limit to 5 MB
-        public async Task<IActionResult> UploadProductImage(int id, IFormFile file)
+        [RequestSizeLimit(6 * 1024 * 1024)] // headroom for multipart headers around a 5 MB file
+        [RequestFormLimits(MultipartBodyLengthLimit = MaxImageBytes)]
+        public async Task<IActionResult> UploadProductImage(int id, [FromForm] IFormFile file, CancellationToken ct)
         {
-            if (file == null || file.Length == 0)
-                return BadRequest(new { message = "No image file provided." });
+            var user_id = User.GetUserId();
+            if (!user_id.HasValue)
+                return Unauthorized(new { message = "User not authenticated." });
 
-            if (file.Length > 5 * 1024 * 1024)
-                return BadRequest(new { message = "Image size cannot exceed 5 MB." });
-
-            var extension = Path.GetExtension(file.FileName);
-            if (string.IsNullOrEmpty(extension) || !AllowedImageExtensions.Contains(extension))
-                return BadRequest(new { message = "Invalid image format. Only .jpeg, .jpg, .png, and .webp are allowed." });
-
-            var product = await _db.Products.FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
+            var product = await _db.Products.FirstOrDefaultAsync(p => p.Id == id, ct);
             if (product == null)
                 return NotFound(new { message = "Product not found." });
 
+            if (product.SellerId != user_id.Value)
+                return Forbid();
+
+            if (file == null || file.Length == 0)
+                return BadRequest(new { message = "Image file is required." });
+
+            if (file.Length > MaxImageBytes)
+                return BadRequest(new { message = "Image must be 5 MB or smaller." });
+
+            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+            if (string.IsNullOrEmpty(extension) || !AllowedImageExtensions.Contains(extension))
+                return BadRequest(new { message = "Only .jpg, .jpeg, .png, and .webp images are allowed." });
+
+            if (!await HasValidImageSignatureAsync(file, extension, ct))
+                return BadRequest(new { message = "File content does not match a supported image format." });
+
+            var uploadDir = GetProductImagesDirectory();
+            Directory.CreateDirectory(uploadDir);
+
+            var fileName = $"{Guid.NewGuid():N}{extension}";
+            var fullPath = Path.Combine(uploadDir, fileName);
+            var oldImageUrl = product.ImageUrl;
+
+            await using (var targetStream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await file.CopyToAsync(targetStream, ct);
+            }
+
+            product.ImageUrl = $"/images/products/{fileName}";
+
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+            }
+            catch
+            {
+                if (System.IO.File.Exists(fullPath))
+                    System.IO.File.Delete(fullPath);
+                throw;
+            }
+
+            TryDeleteLocalProductImage(oldImageUrl);
+
+            return Ok(new
+            {
+                message = "Product image uploaded successfully.",
+                productId = product.Id,
+                imageUrl = product.ImageUrl
+            });
+        }
+
+        private string GetProductImagesDirectory()
+        {
             var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
                 ? Path.Combine(_env.ContentRootPath, "wwwroot")
                 : _env.WebRootPath;
 
-            var uploadDir = Path.Combine(webRoot, "images", "products");
-            Directory.CreateDirectory(uploadDir);
+            return Path.Combine(webRoot, "images", "products");
+        }
 
-            var fileName = $"{Guid.NewGuid():N}{extension.ToLowerInvariant()}";
-            var fullPath = Path.Combine(uploadDir, fileName);
+        private void TryDeleteLocalProductImage(string? imageUrl)
+        {
+            if (string.IsNullOrWhiteSpace(imageUrl))
+                return;
 
-            await using (var stream = System.IO.File.Create(fullPath))
+            const string prefix = "/images/products/";
+            if (!imageUrl.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var fileName = Path.GetFileName(imageUrl);
+            if (!string.Equals(imageUrl, prefix + fileName, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var fullPath = Path.Combine(GetProductImagesDirectory(), fileName);
+            try
             {
-                await file.CopyToAsync(stream);
+                if (System.IO.File.Exists(fullPath))
+                    System.IO.File.Delete(fullPath);
             }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
 
-            if (!string.IsNullOrWhiteSpace(product.ImageUrl) && product.ImageUrl.StartsWith("/images/products", StringComparison.OrdinalIgnoreCase))
+        private static async Task<bool> HasValidImageSignatureAsync(IFormFile file, string extension, CancellationToken ct)
+        {
+            await using var stream = file.OpenReadStream();
+
+            switch (extension)
             {
-                var oldPath = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", product.ImageUrl.TrimStart('/'));
+                case ".jpg":
+                case ".jpeg":
+                    {
+                        var header = new byte[3];
+                        return await ReadExactBytesAsync(stream, header, ct)
+                               && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF;
+                    }
+                case ".png":
+                    {
+                        var header = new byte[8];
+                        byte[] pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+                        return await ReadExactBytesAsync(stream, header, ct)
+                               && header.AsSpan().SequenceEqual(pngSig);
+                    }
+                case ".webp":
+                    {
+                        var header = new byte[12];
+                        if (!await ReadExactBytesAsync(stream, header, ct))
+                            return false;
 
-                if (System.IO.File.Exists(oldPath))
-                    System.IO.File.Delete(oldPath);
+                        return header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46 // RIFF
+                               && header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50; // WEBP
+                    }
+                default:
+                    return false;
             }
+        }
 
-            product.ImageUrl = $"/images/product/{fileName}";
-            await _db.SaveChangesAsync();
-
-            return Ok(new
+        private static async Task<bool> ReadExactBytesAsync(Stream stream, byte[] buffer, CancellationToken ct)
+        {
+            var totalRead = 0;
+            while (totalRead < buffer.Length)
             {
-                message = "Image uploaded successfully.",
-                productId = product.Id,
-                productImage = product.ImageUrl
-            });
+                var read = await stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct);
+                if (read == 0)
+                    return false;
+                totalRead += read;
+            }
+            return true;
         }
 
         #region Product Review 
