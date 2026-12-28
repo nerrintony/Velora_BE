@@ -1,10 +1,10 @@
+using System.ClientModel;
+using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.IdentityModel.Tokens;
 using OpenAI;
-using System.ClientModel;
-using System.Text;
 using Velora.Api.Services;
 using Velora.Database;
 
