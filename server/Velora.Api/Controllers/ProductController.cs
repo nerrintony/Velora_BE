@@ -16,14 +16,14 @@ namespace Velora.Api.Controllers
     {
         private readonly VeloraDbContext _db;
         private readonly IFileStorageService _fileStorage;
-
-        private const long MaxImageBytes = 5 * 1024 * 1024; // 5 MB
+        private readonly IHostEnvironment _env;
         private const long MaxMultipartRequestBytes = 6 * 1024 * 1024; // headroom for multipart headers around a 5 MB file
 
-        public ProductController(VeloraDbContext db, IFileStorageService fileStorage)
+        public ProductController(VeloraDbContext db, IFileStorageService fileStorage, IHostEnvironment env)
         {
             _db = db;
             _fileStorage = fileStorage;
+            _env = env;
         }
 
         [HttpGet("categories")]
@@ -371,6 +371,9 @@ namespace Velora.Api.Controllers
         [HttpPost("seed")]
         public async Task<IActionResult> SeedSampleCatalog()
         {
+            if (!_env.IsDevelopment())
+                return NotFound();
+
             var existingCategoryNames = await _db.Categorys
                 .Select(c => c.Name)
                 .ToHashSetAsync();

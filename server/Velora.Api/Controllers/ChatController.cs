@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Velora.Api.Services;
 
 namespace Velora.Api.Controllers
@@ -23,6 +24,7 @@ namespace Velora.Api.Controllers
             bool? InStockOnly = null,
             List<string>? ExcludeTerms = null);
         
+        [EnableRateLimiting("search")]
         [HttpPost("search")]
         public async Task<IActionResult> Search([FromBody] ChatSearchRequest request, CancellationToken ct)
         {
