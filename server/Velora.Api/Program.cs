@@ -45,7 +45,8 @@ builder.Services.AddSingleton<IChatClient>(
     openAiClient.GetChatClient(cfChatModel).AsIChatClient()
 );
 
-builder.Services.AddScoped<ProductSearchServices>();
+builder.Services.AddScoped<IProductSearchService, ProductSearchServices>();
+builder.Services.AddScoped<IFileStorageService, LocalFileStorageService>();
 
 // Add services to the container.
 builder.Services.AddControllers().AddJsonOptions(options =>

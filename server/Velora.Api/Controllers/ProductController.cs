@@ -1,10 +1,10 @@
 ﻿using System.ComponentModel.DataAnnotations;
-using MailKit.Net.Imap;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Velora.Api.Extensions;
 using Velora.Api.Models;
+using Velora.Api.Services;
 using Velora.Database;
 using Velora.Database.Entities;
 
@@ -15,22 +15,22 @@ namespace Velora.Api.Controllers
     public class ProductController : Controller
     {
         private readonly VeloraDbContext _db;
-        private readonly IWebHostEnvironment _env;
+        private readonly IFileStorageService _fileStorage;
+
         private const long MaxImageBytes = 5 * 1024 * 1024; // 5 MB
+        private const long MaxMultipartRequestBytes = 6 * 1024 * 1024; // headroom for multipart headers around a 5 MB file
 
-        private static readonly HashSet<string> AllowedImageExtensions =
-            new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp" };
-
-        public ProductController(VeloraDbContext db, IWebHostEnvironment env /*, keep existing params */)
+        public ProductController(VeloraDbContext db, IFileStorageService fileStorage)
         {
             _db = db;
-            _env = env;
+            _fileStorage = fileStorage;
         }
 
         [HttpGet("categories")]
         public async Task<IActionResult> GetCategories()
         {
             var categories = await _db.Categorys
+                .AsNoTracking()
                 .Where(c => c.IsActive)
                 .Select(c => new
                 {
@@ -49,11 +49,10 @@ namespace Velora.Api.Controllers
             [FromQuery] decimal? maxPrice,
             [FromQuery] string? search)
         {
-            int? user_id = User.GetUserId();
             var now = DateTime.UtcNow;
 
             var query = _db.Products
-                .Include(p => p.Category)
+                .AsNoTracking()
                 .Where(p => p.IsActive && (p.ExpireDttm == null || p.ExpireDttm > now));
 
             if (categoryId.HasValue)
@@ -66,9 +65,9 @@ namespace Velora.Api.Controllers
             {
                 var term = search.Trim();
                 query = query.Where(p =>
-                p.Title.Contains(term) ||
-                p.Brand.Contains(term) ||
-                (p.Description != null && p.Description.Contains(term)));
+                    p.Title.Contains(term) ||
+                    p.Brand.Contains(term) ||
+                    (p.Description != null && p.Description.Contains(term)));
             }
 
             var products = await query
@@ -95,8 +94,7 @@ namespace Velora.Api.Controllers
         public async Task<IActionResult> GetProductById(int id)
         {
             var product = await _db.Products
-                .Include(p => p.Category)
-                .Include(p => p.Reviews)
+                .AsNoTracking()
                 .Where(p => p.Id == id && p.IsActive)
                 .Select(p => new
                 {
@@ -111,20 +109,20 @@ namespace Velora.Api.Controllers
                     p.ImageUrl,
                     Category = p.Category.Name,
                     Reviews = p.Reviews
-                    .Select(r => new
-                    {
-                        r.Id,
-                        r.Rating,
-                        r.Comment,
-                        r.CreatedDttm
-                    })
+                        .Select(r => new
+                        {
+                            r.Id,
+                            r.Rating,
+                            r.Comment,
+                            r.CreatedDttm
+                        })
                 })
                 .FirstOrDefaultAsync();
 
             return product == null ? NotFound() : Ok(product);
         }
 
-        // add product
+        // POST: api/product
         [Authorize(Roles = UserRoles.Seller)]
         [HttpPost]
         public async Task<IActionResult> AddProduct([FromBody] CreateProductRequest request)
@@ -211,7 +209,6 @@ namespace Velora.Api.Controllers
             product.Price = request.Price;
             product.StockQuantity = request.StockQuantity;
             product.CategoryId = request.CategoryId;
-            product.ImageUrl = request.ImageUrl.Trim() ?? string.Empty;
             product.UpdateAt = DateTime.UtcNow;
 
             // Preserve existing image URL if omitted or blank
@@ -254,7 +251,7 @@ namespace Velora.Api.Controllers
                 });
             }
 
-            product.UpdateAt = DateTime.UtcNow;
+            var oldImageUrl = product.ImageUrl;
             _db.Products.Remove(product);
 
             try
@@ -268,6 +265,8 @@ namespace Velora.Api.Controllers
                     message = "This product cannot be deleted because it is still referenced by other records. Disable it instead."
                 });
             }
+
+            await _fileStorage.DeleteProductImageAsync(oldImageUrl);
 
             return Ok(new
             {
@@ -338,24 +337,24 @@ namespace Velora.Api.Controllers
             var totalCount = await query.CountAsync();
 
             var items = await query
-        .OrderByDescending(p => p.CreatedAt)
-        .ThenByDescending(p => p.Id)
-        .Skip((page - 1) * pageSize)
-        .Take(pageSize)
-        .Select(p => new
-        {
-            p.Id,
-            p.Title,
-            p.Brand,
-            p.Description,
-            p.Price,
-            p.StockQuantity,
-            p.CategoryId,
-            p.ImageUrl,
-            p.IsActive,
-            p.CreatedAt
-        })
-        .ToListAsync();
+                .OrderByDescending(p => p.CreatedAt)
+                .ThenByDescending(p => p.Id)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.Title,
+                    p.Brand,
+                    p.Description,
+                    p.Price,
+                    p.StockQuantity,
+                    p.CategoryId,
+                    p.ImageUrl,
+                    p.IsActive,
+                    p.CreatedAt
+                })
+                .ToListAsync();
 
             return Ok(new
             {
@@ -368,6 +367,7 @@ namespace Velora.Api.Controllers
         }
 
         // POST: api/product/seed
+        // TODO: Restrict to Development or Admin role before deploying
         [HttpPost("seed")]
         public async Task<IActionResult> SeedSampleCatalog()
         {
@@ -473,8 +473,8 @@ namespace Velora.Api.Controllers
         // POST: api/product/5/image (multipart/form-data, key: "file")
         [Authorize(Roles = UserRoles.Seller)]
         [HttpPost("{id:int}/image")]
-        [RequestSizeLimit(6 * 1024 * 1024)] // headroom for multipart headers around a 5 MB file
-        [RequestFormLimits(MultipartBodyLengthLimit = MaxImageBytes)]
+        [RequestSizeLimit(MaxMultipartRequestBytes)]
+        [RequestFormLimits(MultipartBodyLengthLimit = MaxMultipartRequestBytes)]
         public async Task<IActionResult> UploadProductImage(int id, [FromForm] IFormFile file, CancellationToken ct)
         {
             var user_id = User.GetUserId();
@@ -487,33 +487,15 @@ namespace Velora.Api.Controllers
 
             if (product.SellerId != user_id.Value)
                 return Forbid();
-
-            if (file == null || file.Length == 0)
-                return BadRequest(new { message = "Image file is required." });
-
-            if (file.Length > MaxImageBytes)
-                return BadRequest(new { message = "Image must be 5 MB or smaller." });
-
-            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-            if (string.IsNullOrEmpty(extension) || !AllowedImageExtensions.Contains(extension))
-                return BadRequest(new { message = "Only .jpg, .jpeg, .png, and .webp images are allowed." });
-
-            if (!await HasValidImageSignatureAsync(file, extension, ct))
-                return BadRequest(new { message = "File content does not match a supported image format." });
-
-            var uploadDir = GetProductImagesDirectory();
-            Directory.CreateDirectory(uploadDir);
-
-            var fileName = $"{Guid.NewGuid():N}{extension}";
-            var fullPath = Path.Combine(uploadDir, fileName);
+            
             var oldImageUrl = product.ImageUrl;
 
-            await using (var targetStream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                await file.CopyToAsync(targetStream, ct);
-            }
+            var upload = await _fileStorage.SaveProductImageAsync(file, ct);
+            if (!upload.Succeeded)
+                return BadRequest(new { message = upload.ErrorMessage });
 
-            product.ImageUrl = $"/images/products/{fileName}";
+            product.ImageUrl = upload.Url;
+            product.UpdateAt = DateTime.UtcNow;
 
             try
             {
@@ -521,12 +503,11 @@ namespace Velora.Api.Controllers
             }
             catch
             {
-                if (System.IO.File.Exists(fullPath))
-                    System.IO.File.Delete(fullPath);
+                await _fileStorage.DeleteProductImageAsync(upload.Url, CancellationToken.None);
                 throw;
             }
 
-            TryDeleteLocalProductImage(oldImageUrl);
+            await _fileStorage.DeleteProductImageAsync(oldImageUrl, CancellationToken.None);
 
             return Ok(new
             {
@@ -536,93 +517,14 @@ namespace Velora.Api.Controllers
             });
         }
 
-        private string GetProductImagesDirectory()
-        {
-            var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : _env.WebRootPath;
-
-            return Path.Combine(webRoot, "images", "products");
-        }
-
-        private void TryDeleteLocalProductImage(string? imageUrl)
-        {
-            if (string.IsNullOrWhiteSpace(imageUrl))
-                return;
-
-            const string prefix = "/images/products/";
-            if (!imageUrl.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            var fileName = Path.GetFileName(imageUrl);
-            if (!string.Equals(imageUrl, prefix + fileName, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            var fullPath = Path.Combine(GetProductImagesDirectory(), fileName);
-            try
-            {
-                if (System.IO.File.Exists(fullPath))
-                    System.IO.File.Delete(fullPath);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-
-        private static async Task<bool> HasValidImageSignatureAsync(IFormFile file, string extension, CancellationToken ct)
-        {
-            await using var stream = file.OpenReadStream();
-
-            switch (extension)
-            {
-                case ".jpg":
-                case ".jpeg":
-                    {
-                        var header = new byte[3];
-                        return await ReadExactBytesAsync(stream, header, ct)
-                               && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF;
-                    }
-                case ".png":
-                    {
-                        var header = new byte[8];
-                        byte[] pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-                        return await ReadExactBytesAsync(stream, header, ct)
-                               && header.AsSpan().SequenceEqual(pngSig);
-                    }
-                case ".webp":
-                    {
-                        var header = new byte[12];
-                        if (!await ReadExactBytesAsync(stream, header, ct))
-                            return false;
-
-                        return header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46 // RIFF
-                               && header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50; // WEBP
-                    }
-                default:
-                    return false;
-            }
-        }
-
-        private static async Task<bool> ReadExactBytesAsync(Stream stream, byte[] buffer, CancellationToken ct)
-        {
-            var totalRead = 0;
-            while (totalRead < buffer.Length)
-            {
-                var read = await stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct);
-                if (read == 0)
-                    return false;
-                totalRead += read;
-            }
-            return true;
-        }
-
-        #region Product Review 
+        #region Product Review
 
         public record SubmitReviewRequest(
             [param: Range(1, 5, ErrorMessage = "Rating must be between 1 and 5.")] int Rating,
             [param: MaxLength(1000)] string Comment
         );
 
-        //get review
+        // GET: api/product/5/review
         [HttpGet("{id:int}/review")]
         public async Task<IActionResult> GetReview(int id)
         {
@@ -658,7 +560,7 @@ namespace Velora.Api.Controllers
             });
         }
 
-        //add review
+        // POST: api/product/5/reviews
         [Authorize]
         [HttpPost("{id:int}/reviews")]
         public async Task<IActionResult> AddReview(int id, [FromBody] SubmitReviewRequest request)
@@ -674,7 +576,7 @@ namespace Velora.Api.Controllers
 
             var hasPurchased = await _db.Orders
                 .AnyAsync(o => o.UserId == user_id.Value && o.Items
-                .Any(i => i.ProductId == id));
+                    .Any(i => i.ProductId == id));
             if (!hasPurchased)
                 return StatusCode(StatusCodes.Status403Forbidden, new
                 {
@@ -691,13 +593,16 @@ namespace Velora.Api.Controllers
                 ProductId = id,
                 UserId = user_id.Value,
                 Rating = request.Rating,
-                Comment = request.Comment.Trim(),
+                Comment = request.Comment?.Trim() ?? string.Empty,
                 CreatedDttm = DateTime.UtcNow
             };
 
             await using var transaction = await _db.Database.BeginTransactionAsync();
 
             _db.ProductReviews.Add(review);
+            await _db.SaveChangesAsync();
+
+            await RecalculateProductRatingAsync(product);
             await _db.SaveChangesAsync();
 
             await transaction.CommitAsync();
@@ -711,7 +616,7 @@ namespace Velora.Api.Controllers
             });
         }
 
-        //update review
+        // PUT: api/product/5/reviews
         [Authorize]
         [HttpPut("{id:int}/reviews")]
         public async Task<IActionResult> UpdateReview(int id, [FromBody] SubmitReviewRequest request)
@@ -733,7 +638,7 @@ namespace Velora.Api.Controllers
             await using var transaction = await _db.Database.BeginTransactionAsync();
 
             review.Rating = request.Rating;
-            review.Comment = request.Comment.Trim();
+            review.Comment = request.Comment?.Trim() ?? string.Empty;
             await _db.SaveChangesAsync();
 
             await RecalculateProductRatingAsync(product);
@@ -750,7 +655,7 @@ namespace Velora.Api.Controllers
             });
         }
 
-        //delete review
+        // DELETE: api/product/5/reviews
         [Authorize]
         [HttpDelete("{id:int}/reviews")]
         public async Task<IActionResult> DeleteReview(int id)
